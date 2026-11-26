@@ -1,99 +1,305 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { useRouter, useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
+import { QRCodeSVG } from 'qrcode.react';
 
-type CardData = {
-  Card_number: string;
-  points: number;
-  status: string;
-};
+const STORAGE_KEY = 'bdr_card_number';
 
-export default function CardPage() {
-  const params = useParams();
-  const cardNumber = params.cardNumber as string;
+function safeGetStorage(key: string): string {
+  try {
+    if (typeof window === 'undefined') return '';
+    return window.localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
 
-  const [card, setCard] = useState<CardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+function safeSetStorage(key: string, value: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or privacy mode restrictions
+  }
+}
+
+function safeRemoveStorage(key: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export default function CartePage() {
+  const router = useRouter();
+  const params = useParams<{ cardNumber?: string }>();
+
+  const [cardNumber, setCardNumber] = useState<string>('');
+  const [clientName, setClientName] = useState<string>('');
+  const [points, setPoints] = useState<number>(0);
+  const [discountRate, setDiscountRate] = useState<number>(0);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [logoError, setLogoError] = useState<boolean>(false);
+  const [origin, setOrigin] = useState<string>('');
+
+  const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
-    async function fetchCard() {
-      if (!cardNumber) return;
+    isMountedRef.current = true;
+    if (typeof window !== 'undefined') {
+      setOrigin(window.location.origin);
+    }
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-      // Utilisation d'une requête souple sans guillemets stricts
+  const fetchOrCreateCard = useCallback(async (num: string) => {
+    if (!num) return;
+
+    setLoading(true);
+    setErrorMsg(null);
+
+    try {
       const { data, error } = await supabase
         .from('cards')
-        .select('*');
+        .select('card_number, client_name, points, discount_rate')
+        .eq('card_number', num)
+        .maybeSingle();
 
-      if (error) {
-        console.error("Détail erreur Supabase :", error);
-        setError("Erreur Supabase : " + error.message);
-        setLoading(false);
-        return;
-      }
+      if (error) throw error;
 
-      // Filtrage côté client pour contourner la sensibilité à la casse de la colonne
-      const foundCard = data?.find(
-        (item: any) => item.Card_number === cardNumber || item.card_number === cardNumber
-      );
+      if (!isMountedRef.current) return;
 
-      if (!foundCard) {
-        setError('Carte introuvable ou invalide.');
+      if (data) {
+        setPoints(Number(data.points) || 0);
+        setClientName(data.client_name || '');
+        setDiscountRate(Number(data.discount_rate) || 0);
       } else {
-        setCard({
-          Card_number: foundCard.Card_number || foundCard.card_number,
-          points: foundCard.points,
-          status: foundCard.status,
-        });
+        const { data: created, error: insertError } = await supabase
+          .from('cards')
+          .insert([
+            {
+              card_number: num,
+              points: 0,
+              client_name: '',
+              discount_rate: 0,
+            },
+          ])
+          .select('card_number, client_name, points, discount_rate')
+          .single();
+
+        if (insertError) throw insertError;
+
+        if (!isMountedRef.current) return;
+
+        if (created) {
+          setPoints(Number(created.points) || 0);
+          setClientName(created.client_name || '');
+          setDiscountRate(Number(created.discount_rate) || 0);
+        }
       }
-      setLoading(false);
+    } catch (err: unknown) {
+      if (!isMountedRef.current) return;
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message?: unknown }).message)
+            : 'Impossible de charger la carte.';
+      setErrorMsg(message);
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const rawParam = params?.cardNumber;
+
+  useEffect(() => {
+    let decodedParam = '';
+    if (rawParam) {
+      try {
+        decodedParam = decodeURIComponent(rawParam).trim().toUpperCase();
+      } catch {
+        decodedParam = String(rawParam).trim().toUpperCase();
+      }
     }
 
-    fetchCard();
-  }, [cardNumber]);
+    let activeCard = decodedParam || safeGetStorage(STORAGE_KEY) || '';
+    if (!activeCard) {
+      activeCard = 'BDR-' + Math.floor(100000 + Math.random() * 900000);
+    }
+
+    safeSetStorage(STORAGE_KEY, activeCard);
+    setCardNumber(activeCard);
+    void fetchOrCreateCard(activeCard);
+
+    const channelName = `card-${activeCard}-${Date.now()}`;
+    const subscription = supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'cards',
+          filter: `card_number=eq.${activeCard}`,
+        },
+        (payload: { eventType?: string; new?: Record<string, unknown> }) => {
+          if (!isMountedRef.current) return;
+          if (payload.eventType === 'DELETE') {
+            setPoints(0);
+            setDiscountRate(0);
+            return;
+          }
+          const nextRow = payload.new;
+          if (nextRow) {
+            if (nextRow.points !== undefined) {
+              setPoints(Number(nextRow.points) || 0);
+            }
+            if (nextRow.client_name !== undefined) {
+              setClientName(String(nextRow.client_name || ''));
+            }
+            if (nextRow.discount_rate !== undefined) {
+              setDiscountRate(Number(nextRow.discount_rate) || 0);
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(subscription);
+    };
+  }, [rawParam, fetchOrCreateCard]);
+
+  const handleResetCard = () => {
+    safeRemoveStorage(STORAGE_KEY);
+    router.push('/');
+  };
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gray-100">
-        <p className="text-lg font-medium text-gray-600">Chargement de votre carte...</p>
+      <div className="flex min-h-screen items-center justify-center bg-gray-100 font-sans">
+        <p className="text-sm text-gray-500 animate-pulse">
+          Chargement de votre carte...
+        </p>
       </div>
     );
   }
 
-  if (error || !card) {
+  if (errorMsg) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gray-100 p-4">
-        <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-lg">
-          <h1 className="text-xl font-bold text-red-600">Erreur</h1>
-          <p className="mt-2 text-gray-600">{error}</p>
+      <div className="flex min-h-screen flex-col items-center justify-center bg-gray-100 p-4 font-sans text-center">
+        <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-md border border-red-100">
+          <p className="text-sm font-bold text-red-600 mb-2">
+            Erreur de chargement
+          </p>
+          <p className="text-xs text-gray-600 mb-4">{errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => cardNumber && void fetchOrCreateCard(cardNumber)}
+            className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white"
+          >
+            Réessayer
+          </button>
         </div>
       </div>
     );
   }
+
+  const qrValue = origin ? `${origin}/card/${cardNumber}` : `/card/${cardNumber}`;
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-gray-900 p-4 font-sans text-white">
-      <div className="w-full max-w-sm rounded-3xl border border-gray-800 bg-gray-950 p-6 shadow-2xl text-center">
-        <h1 className="text-2xl font-black uppercase tracking-wider text-red-500">
-  Boucherie Poissonnerie du Rail
-</h1>
-        <p className="mt-1 text-xs uppercase tracking-widest text-gray-400">
-          Programme de fidélité
-        </p>
+    <div className="flex min-h-screen flex-col items-center justify-center bg-gray-100 p-4 font-sans text-gray-900">
+      <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl border border-gray-100 relative overflow-hidden">
+        {/* En-tête de la boucherie */}
+        <div className="text-center mb-4">
+          {!logoError && (
+            <img
+              src="/logo-du-rail.png"
+              alt="Logo Boucherie Poissonnerie Du Rail"
+              onError={() => setLogoError(true)}
+              className="mx-auto mb-2 h-14 w-auto object-contain"
+            />
+          )}
+          <h1 className="text-lg font-black tracking-wider text-red-600 uppercase">
+            Boucherie Poissonnerie
+          </h1>
+          <p className="text-xs font-bold tracking-widest text-gray-400 uppercase">
+            DU RAIL
+          </p>
+        </div>
 
-        <div className="my-8 rounded-2xl bg-gray-900 p-6 border border-gray-800">
-          <span className="block text-5xl font-extrabold text-amber-400">
-            {card.points}
-          </span>
-          <span className="mt-1 block text-sm font-semibold uppercase tracking-wider text-gray-300">
-            {card.points <= 1 ? 'Point' : 'Points'}
+        {/* Bannière d'aide PWA Mobile */}
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs p-2.5 rounded-xl text-center mb-4">
+          📲 <strong>Installer l&apos;application :</strong> Appuyez sur le menu
+          de votre navigateur (ou <i>Partager</i> sur iPhone) puis{' '}
+          <strong>« Ajouter à l&apos;écran d&apos;accueil »</strong>.
+        </div>
+
+        {/* Nom du client si défini */}
+        {clientName && (
+          <div className="mb-4 text-center bg-gray-50 py-2 rounded-xl border border-gray-100">
+            <span className="text-xs text-gray-500 block">
+              Titulaire de la carte
+            </span>
+            <span className="text-sm font-bold text-gray-800">
+              {clientName}
+            </span>
+          </div>
+        )}
+
+        {/* Badge VIP si remise active */}
+        {discountRate > 0 && (
+          <div className="mb-4 p-2.5 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs font-bold text-center animate-pulse">
+            ⭐ STATUT VIP : -{discountRate}% de remise automatique !
+          </div>
+        )}
+
+        {/* QR Code dynamique */}
+        <div className="flex flex-col items-center justify-center my-6 p-4 bg-gray-50 rounded-2xl border border-gray-200">
+          <div className="bg-white p-3 rounded-xl shadow-sm">
+            <QRCodeSVG
+              value={qrValue}
+              size={180}
+              fgColor="#111827"
+              level="M"
+              includeMargin={true}
+            />
+          </div>
+          <span className="mt-3 font-mono text-xs font-bold text-gray-500 tracking-wider">
+            {cardNumber}
           </span>
         </div>
 
-        <div className="text-xs text-gray-400">
-          N° de carte : <span className="font-mono font-bold text-white">{card.Card_number}</span>
+        {/* Solde de points */}
+        <div className="rounded-2xl bg-linear-to-r from-red-600 to-red-700 p-4 text-white text-center shadow-md">
+          <span className="block text-xs font-medium uppercase tracking-wider text-red-100">
+            Solde de fidélité
+          </span>
+          <span className="text-3xl font-black mt-0.5 block">{points} pts</span>
+        </div>
+
+        <p className="text-[10px] text-center text-gray-400 mt-4">
+          Présentez ce QR Code en caisse lors de vos achats.
+        </p>
+
+        <div className="mt-3 text-center">
+          <button
+            type="button"
+            onClick={handleResetCard}
+            className="text-[11px] font-semibold text-gray-400 hover:text-red-600 underline transition"
+          >
+            Changer de carte / Déconnexion
+          </button>
         </div>
       </div>
     </div>

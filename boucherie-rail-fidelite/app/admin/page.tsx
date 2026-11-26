@@ -1,375 +1,523 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import QrScanner from '@/components/QrScanner';
 
+interface CardRow {
+  id?: string;
+  card_number: string;
+  client_name: string | null;
+  points: number;
+  discount_rate: number | null;
+  created_at?: string;
+}
+
 export default function AdminPage() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [adminPassword, setAdminPassword] = useState('');
-  const [authError, setAuthError] = useState('');
-
+  const router = useRouter();
+  const [cards, setCards] = useState<CardRow[]>([]);
+  const [loadingList, setLoadingList] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [pointsToAdd, setPointsToAdd] = useState<number | ''>('');
-  const [currentCard, setCurrentCard] = useState<any>(null);
-  const [searchResults, setSearchResults] = useState<any[]>([]);
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [loading, setLoading] = useState(false);
 
-  const [clientName, setClientName] = useState('');
-  const [customDiscount, setCustomDiscount] = useState<number | ''>('');
-  const [updatingInfo, setUpdatingInfo] = useState(false);
+  const [targetCardNumber, setTargetCardNumber] = useState('');
+  const [clientNameInput, setClientNameInput] = useState('');
+  const [pointsDelta, setPointsDelta] = useState<string>('10');
+  const [discountInput, setDiscountInput] = useState<string>('0');
 
-  const [showScanner, setShowScanner] = useState(false);
-  const [transactions, setTransactions] = useState<any[]>([]);
+  const [submittingPoints, setSubmittingPoints] = useState(false);
+  const [submittingDiscount, setSubmittingDiscount] = useState(false);
+  const [submittingName, setSubmittingName] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    const res = await fetch('/api/admin-login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: adminPassword }),
-    });
-    if (res.ok) setIsAuthenticated(true);
-    else setAuthError('Mot de passe incorrect');
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  const fetchCards = useCallback(async () => {
+    setLoadingList(true);
+    try {
+      const { data, error } = await supabase
+        .from('cards')
+        .select('*')
+        .order('card_number', { ascending: true });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      setCards(data || []);
+    } catch (err: any) {
+      console.error('Erreur chargement cartes:', err);
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de charger les cartes.',
+      });
+    } finally {
+      setLoadingList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCards();
+  }, [fetchCards]);
+
+  const selectCardForAction = (card: CardRow) => {
+    setTargetCardNumber(card.card_number);
+    setClientNameInput(card.client_name || '');
+    setDiscountInput(String(card.discount_rate ?? 0));
+    setStatusMessage(null);
   };
 
-  const handleExportCSV = async () => {
-    setLoading(true);
-    const { data: cards, error } = await supabase.from('cards').select('*');
+  useEffect(() => {
+    const clean = targetCardNumber.trim().toUpperCase();
+    if (!clean) return;
+    const matched = cards.find((c) => c.card_number.toUpperCase() === clean);
+    if (matched) {
+      setClientNameInput(matched.client_name || '');
+      setDiscountInput(String(matched.discount_rate ?? 0));
+    }
+  }, [targetCardNumber, cards]);
 
-    if (error || !cards) {
-      setMessage({ type: 'error', text: 'Erreur lors de l’exportation.' });
-      setLoading(false);
+  const currentCard = cards.find(
+    (c) => c.card_number.toUpperCase() === targetCardNumber.trim().toUpperCase()
+  );
+
+  const handleUpdateClientName = async () => {
+    const cleanCard = targetCardNumber.trim().toUpperCase();
+    if (!cleanCard) {
+      setStatusMessage({
+        type: 'error',
+        text: 'Sélectionnez ou saisissez un numéro de carte (ex: BDR-226352).',
+      });
       return;
     }
 
-    const headers = ['N° Carte', 'Nom Client', 'Points', 'Remise VIP (%)'];
-    const rows = cards.map((c) => [
-      `"${c.Card_number || c.card_number || ''}"`,
-      `"${c.client_name || 'Anonyme'}"`,
-      c.points || 0,
-      c.discount_rate || 0,
-    ]);
+    setSubmittingName(true);
+    setStatusMessage(null);
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,\uFEFF' +
-      [headers.join(';'), ...rows.map((e) => e.join(';'))].join('\n');
+    try {
+      const trimmedName = clientNameInput.trim();
+      const valueToSave = trimmedName === '' ? null : trimmedName;
 
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Export_Clients_BDR_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      const { data, error } = await supabase
+        .from('cards')
+        .update({ client_name: valueToSave })
+        .eq('card_number', cleanCard)
+        .select();
 
-    setMessage({ type: 'success', text: 'Fichier CSV téléchargé avec succès !' });
-    setLoading(false);
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (!data || data.length === 0) {
+        throw new Error(
+          'Carte introuvable ou mise à jour bloquée par la politique RLS Supabase.'
+        );
+      }
+
+      await fetchCards();
+      setStatusMessage({
+        type: 'success',
+        text: valueToSave
+          ? `Nom du client enregistré pour ${cleanCard} : ${valueToSave}.`
+          : `Nom du client effacé pour ${cleanCard}.`,
+      });
+    } catch (err: any) {
+      console.error('Erreur mise à jour nom client:', err);
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de mettre à jour le nom du client.',
+      });
+    } finally {
+      setSubmittingName(false);
+    }
   };
 
-  const fetchTransactions = async (cardId: string) => {
-    const { data } = await supabase
-      .from('transactions')
-      .select('*')
-      .eq('card_number', cardId)
-      .order('created_at', { ascending: false })
-      .limit(5);
-    if (data) setTransactions(data);
-  };
-
-  const selectCard = (card: any) => {
-    setCurrentCard(card);
-    setClientName(card.client_name || '');
-    setCustomDiscount(card.discount_rate || 0);
-    setSearchResults([]);
-    const cardId = card.Card_number || card.card_number;
-    fetchTransactions(cardId);
-  };
-
-  // Recherche intelligente : par N° de Carte, par Nom
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-
-    setMessage(null);
-    setLoading(true);
-    setCurrentCard(null);
-    setSearchResults([]);
-
-    const term = searchQuery.trim().toLowerCase();
-
-    const { data, error } = await supabase.from('cards').select('*');
-
-    if (error || !data) {
-      setMessage({ type: 'error', text: 'Erreur lors de la recherche.' });
-      setLoading(false);
+  const handleApplyPoints = async () => {
+    const cleanCard = targetCardNumber.trim().toUpperCase();
+    if (!cleanCard) {
+      setStatusMessage({
+        type: 'error',
+        text: 'Sélectionnez ou saisissez un numéro de carte.',
+      });
       return;
     }
 
-    // Filtrer par Numéro de carte OU par Nom de client
-    const matches = data.filter((item: any) => {
-      const num = (item.Card_number || item.card_number || '').toLowerCase();
-      const name = (item.client_name || '').toLowerCase();
-      return num.includes(term) || name.includes(term);
-    });
-
-    if (matches.length === 0) {
-      setMessage({ type: 'error', text: 'Aucun client ou carte trouvé.' });
-    } else if (matches.length === 1) {
-      selectCard(matches[0]);
-    } else {
-      setSearchResults(matches);
-    }
-
-    setLoading(false);
-  };
-
-  const handleScanSuccess = (scannedCardNumber: string) => {
-    setShowScanner(false);
-    setSearchQuery(scannedCardNumber);
-    // Recherche automatique du QR scanné
-    searchCardByNumber(scannedCardNumber);
-  };
-
-  const searchCardByNumber = async (num: string) => {
-    setLoading(true);
-    const formatted = num.trim().toUpperCase();
-    const { data } = await supabase.from('cards').select('*');
-    const found = data?.find(
-      (item: any) =>
-        item.Card_number?.toUpperCase() === formatted ||
-        item.card_number?.toUpperCase() === formatted
-    );
-    if (found) selectCard(found);
-    else setMessage({ type: 'error', text: 'Carte non trouvée.' });
-    setLoading(false);
-  };
-
-  const handleUpdatePoints = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentCard || pointsToAdd === '') return;
-    setLoading(true);
-    setMessage(null);
-
-    const newPoints = Number(currentCard.points || 0) + Number(pointsToAdd);
-    const colName = currentCard.Card_number ? 'Card_number' : 'card_number';
-    const cardId = currentCard.Card_number || currentCard.card_number;
-
-    const { error } = await supabase
-      .from('cards')
-      .update({ points: newPoints })
-      .eq(colName, cardId);
-
-    if (error) {
-      setMessage({ type: 'error', text: 'Erreur lors de la mise à jour des points.' });
-    } else {
-      setMessage({ type: 'success', text: `Points mis à jour ! Nouveau solde : ${newPoints} pts` });
-      setCurrentCard({ ...currentCard, points: newPoints });
-
-      await supabase.from('transactions').insert({
-        card_number: cardId,
-        type: 'POINTS',
-        description: Number(pointsToAdd) > 0 ? `Ajout de points en caisse` : `Utilisation/Retrait de points`,
-        amount: Number(pointsToAdd),
+    const delta = parseInt(pointsDelta, 10);
+    if (Number.isNaN(delta) || delta === 0) {
+      setStatusMessage({
+        type: 'error',
+        text: 'Entrez un nombre de points non nul (ex: 10 ou -10).',
       });
-      fetchTransactions(cardId);
-
-      setPointsToAdd('');
+      return;
     }
-    setLoading(false);
-  };
 
-  const handleUpdateClientInfo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentCard) return;
-    setUpdatingInfo(true);
-    setMessage(null);
+    setSubmittingPoints(true);
+    setStatusMessage(null);
 
-    const colName = currentCard.Card_number ? 'Card_number' : 'card_number';
-    const cardId = currentCard.Card_number || currentCard.card_number;
-    const discountValue = Number(customDiscount || 0);
+    try {
+      const existingPoints = currentCard?.points ?? 0;
+      const nextPoints = Math.max(0, existingPoints + delta);
 
-    const { error } = await supabase
-      .from('cards')
-      .update({ client_name: clientName, discount_rate: discountValue })
-      .eq(colName, cardId);
+      const { data, error } = await supabase
+        .from('cards')
+        .update({ points: nextPoints })
+        .eq('card_number', cleanCard)
+        .select();
 
-    if (error) {
-      setMessage({ type: 'error', text: 'Erreur lors de la mise à jour.' });
-    } else {
-      setMessage({ type: 'success', text: `Profil mis à jour : ${clientName || 'Anonyme'} (-${discountValue}%)` });
-      setCurrentCard({ ...currentCard, client_name: clientName, discount_rate: discountValue });
+      if (error) {
+        throw new Error(error.message);
+      }
 
-      await supabase.from('transactions').insert({
-        card_number: cardId,
-        type: 'PROFIL',
-        description: `Mise à jour profil : ${clientName || 'Anonyme'}, Remise -${discountValue}%`,
-        amount: discountValue,
+      if (!data || data.length === 0) {
+        throw new Error(
+          'Carte introuvable ou mise à jour bloquée par la politique RLS Supabase.'
+        );
+      }
+
+      await fetchCards();
+      setStatusMessage({
+        type: 'success',
+        text: `Points mis à jour pour ${cleanCard} : ${nextPoints} pts.`,
       });
-      fetchTransactions(cardId);
+    } catch (err: any) {
+      console.error('Erreur mise à jour points:', err);
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de mettre à jour les points.',
+      });
+    } finally {
+      setSubmittingPoints(false);
     }
-    setUpdatingInfo(false);
   };
 
-  if (!isAuthenticated) {
+  const handleUpdateDiscount = async () => {
+    const cleanCard = targetCardNumber.trim().toUpperCase();
+    if (!cleanCard) {
+      setStatusMessage({
+        type: 'error',
+        text: 'Sélectionnez ou saisissez un numéro de carte.',
+      });
+      return;
+    }
+
+    const rate = parseInt(discountInput, 10);
+    if (Number.isNaN(rate) || rate < 0 || rate > 100) {
+      setStatusMessage({
+        type: 'error',
+        text: 'La remise VIP doit être comprise entre 0 et 100 (%).',
+      });
+      return;
+    }
+
+    setSubmittingDiscount(true);
+    setStatusMessage(null);
+
+    try {
+      const { data, error } = await supabase
+        .from('cards')
+        .update({ discount_rate: rate })
+        .eq('card_number', cleanCard)
+        .select();
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (!data || data.length === 0) {
+        throw new Error(
+          'Carte introuvable ou mise à jour bloquée par la politique RLS Supabase.'
+        );
+      }
+
+      await fetchCards();
+      setStatusMessage({
+        type: 'success',
+        text: `Remise VIP mise à jour pour ${cleanCard} : -${rate}%.`,
+      });
+    } catch (err: any) {
+      console.error('Erreur mise à jour remise:', err);
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de mettre à jour la remise.',
+      });
+    } finally {
+      setSubmittingDiscount(false);
+    }
+  };
+
+  const filteredCards = cards.filter((card) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-gray-100 p-4 font-sans text-gray-900">
-        <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-          <h1 className="text-xl font-bold text-center text-red-600 uppercase tracking-wide mb-1">Espace Caisse / Admin</h1>
-          <form onSubmit={handleLogin} className="space-y-4 mt-6">
-            <input
-              type="password"
-              placeholder="Mot de passe Caisse"
-              value={adminPassword}
-              onChange={(e) => setAdminPassword(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none"
-              required
-            />
-            {authError && <div className="p-2 rounded-lg bg-red-100 text-red-700 text-xs text-center">{authError}</div>}
-            <button type="submit" className="w-full rounded-lg bg-red-600 py-2.5 text-sm font-bold text-white shadow hover:bg-red-700">
-              Se connecter
-            </button>
-          </form>
-        </div>
-      </div>
+      card.card_number.toLowerCase().includes(q) ||
+      (card.client_name || '').toLowerCase().includes(q)
     );
-  }
+  });
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-gray-100 p-4 font-sans text-gray-900">
-      {showScanner && <QrScanner onScanSuccess={handleScanSuccess} onClose={() => setShowScanner(false)} />}
-
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl my-4">
-        <h1 className="text-xl font-bold text-center text-red-600 uppercase tracking-wide">Espace Caisse / Admin</h1>
-        <p className="text-xs text-center text-gray-500 mb-4">Boucherie Poissonnerie du Rail</p>
-
-        <button
-          type="button"
-          onClick={handleExportCSV}
-          disabled={loading}
-          className="w-full mb-4 flex items-center justify-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition-colors"
-        >
-          📊 Exporter la liste des clients (CSV / Excel)
-        </button>
-
-        {message && (
-          <div className={`mb-4 p-3 rounded-lg text-sm font-medium text-center ${message.type === 'success' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-            {message.text}
-          </div>
-        )}
-
-        <button onClick={() => setShowScanner(true)} className="w-full mb-4 flex items-center justify-center gap-2 rounded-xl bg-red-50 border border-red-200 py-3 text-sm font-bold text-red-600 hover:bg-red-100">
-          📷 Scanner un QR Code client
-        </button>
-
-        {/* Formulaire de recherche polyvalent */}
-        <form onSubmit={handleSearch} className="mb-6 border-t border-gray-200 pt-4">
-          <label className="block text-xs font-semibold text-gray-700 uppercase mb-1">🔍 Recherche (N° Carte ou Nom client)</label>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              placeholder="ex: BDR-000001 ou Dupont"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none"
-              required
+    <div className="min-h-screen bg-gray-100 p-4 md:p-6 font-sans text-gray-900">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-white p-5 shadow-sm border border-gray-100">
+          <div className="flex items-center gap-4">
+            <img
+              src="/logo-du-rail.png"
+              alt="Logo Boucherie Poissonnerie Du Rail"
+              className="h-12 w-auto object-contain"
             />
-            <button type="submit" disabled={loading} className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800 disabled:opacity-50">Chercher</button>
+            <div>
+              <h1 className="text-lg md:text-xl font-black tracking-wide text-red-600 uppercase">
+                Administration Fidélité — Du Rail
+              </h1>
+              <p className="text-xs font-semibold text-gray-500">
+                {cards.length} carte(s) enregistrée(s)
+              </p>
+            </div>
           </div>
-        </form>
 
-        {/* Résultats multiples si recherche par Nom */}
-        {searchResults.length > 1 && (
-          <div className="mb-6 border-t border-gray-200 pt-3 space-y-2">
-            <span className="block text-xs font-bold text-gray-500 uppercase">Plusieurs clients trouvés ({searchResults.length}) :</span>
-            {searchResults.map((res) => (
+          <button
+            type="button"
+            onClick={() => router.push('/generate-qrs')}
+            className="rounded-2xl bg-gray-900 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-gray-800 transition"
+          >
+            Générer QR
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7 rounded-3xl bg-white p-5 shadow-sm border border-gray-100">
+            <div className="flex items-center gap-3 mb-4">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher par numéro (BDR-...) ou nom client..."
+                className="flex-1 rounded-2xl border border-gray-200 px-4 py-2.5 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
               <button
-                key={res.id || res.Card_number || res.card_number}
-                onClick={() => selectCard(res)}
-                className="w-full text-left p-2.5 bg-gray-50 hover:bg-red-50 border border-gray-200 rounded-lg flex justify-between items-center transition-colors"
+                type="button"
+                onClick={fetchCards}
+                className="rounded-2xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-bold text-gray-700 hover:bg-gray-50 transition"
               >
-                <div>
-                  <span className="font-bold text-xs text-gray-800 block">{res.client_name || 'Client Anonyme'}</span>
-                  <span className="font-mono text-[11px] text-gray-500">{res.Card_number || res.card_number}</span>
-                </div>
-                <span className="text-xs font-bold text-amber-600">{res.points || 0} pts</span>
+                Actualiser
               </button>
-            ))}
-          </div>
-        )}
-
-        {currentCard && (
-          <div className="border-t border-gray-200 pt-4 space-y-4">
-            
-            <div className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-100">
-              <div>
-                <span className="block text-xs text-gray-500">Carte sélectionnée</span>
-                <span className="font-mono font-bold text-gray-800">{currentCard.Card_number || currentCard.card_number}</span>
-                {currentCard.client_name && <span className="block text-xs font-bold text-purple-900 mt-0.5">👤 {currentCard.client_name}</span>}
-              </div>
-              <div className="text-right">
-                <span className="block text-xs text-gray-500">Solde actuel</span>
-                <span className="text-lg font-bold text-amber-600">{currentCard.points || 0} pts</span>
-              </div>
             </div>
 
-            {currentCard.discount_rate > 0 && (
-              <div className="p-2 bg-purple-50 border border-purple-200 rounded-lg text-purple-900 text-xs font-bold text-center">
-                ⭐ CLIENT VIP : Remise auto de -{currentCard.discount_rate}%
+            {loadingList ? (
+              <p className="py-10 text-center text-sm text-gray-400">
+                Chargement des cartes...
+              </p>
+            ) : filteredCards.length === 0 ? (
+              <p className="py-10 text-center text-sm text-gray-400">
+                Aucune carte trouvée.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-gray-100 text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                      <th className="py-3 pr-3">Carte</th>
+                      <th className="py-3 px-3">Client</th>
+                      <th className="py-3 px-3">Points</th>
+                      <th className="py-3 pl-3">VIP</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50 text-sm">
+                    {filteredCards.map((card, index) => {
+                      const isSelected =
+                        card.card_number.toUpperCase() ===
+                        targetCardNumber.trim().toUpperCase();
+                      return (
+                        <tr
+                          key={`${card.card_number}-${index}`}
+                          onClick={() => selectCardForAction(card)}
+                          className={`cursor-pointer transition ${
+                            isSelected ? 'bg-red-50/80' : 'hover:bg-gray-50'
+                          }`}
+                        >
+                          <td className="py-3.5 pr-3 font-mono font-bold text-gray-900">
+                            {card.card_number}
+                          </td>
+                          <td className="py-3.5 px-3 text-gray-700">
+                            {card.client_name ? card.client_name : '—'}
+                          </td>
+                          <td className="py-3.5 px-3 font-black text-red-600">
+                            {card.points ?? 0} pts
+                          </td>
+                          <td className="py-3.5 pl-3">
+                            {card.discount_rate && card.discount_rate > 0 ? (
+                              <span className="inline-block rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-700">
+                                -{card.discount_rate}%
+                              </span>
+                            ) : (
+                              <span className="text-gray-300">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
-
-            <form onSubmit={handleUpdatePoints} className="space-y-3 pt-2">
-              <label className="block text-xs font-semibold text-gray-700 uppercase mb-1">Points à ajouter (ex: 5 ou -2)</label>
-              <div className="flex gap-2">
-                <input type="number" placeholder="Points" value={pointsToAdd} onChange={(e) => setPointsToAdd(e.target.value === '' ? '' : Number(e.target.value))} className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none" required />
-                <button type="submit" disabled={loading} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-bold text-white shadow hover:bg-red-700 disabled:opacity-50">Appliquer</button>
-              </div>
-            </form>
-
-            <form onSubmit={handleUpdateClientInfo} className="border-t border-gray-200 pt-4 space-y-3">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 uppercase mb-1">👤 Nom</label>
-                  <input type="text" placeholder="Nom du client" value={clientName} onChange={(e) => setClientName(e.target.value)} className="w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-purple-500 focus:outline-none" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-purple-900 uppercase mb-1">⚙️ Remise (%)</label>
-                  <div className="flex gap-2">
-                    <input type="number" min="0" max="100" placeholder="%" value={customDiscount} onChange={(e) => setCustomDiscount(e.target.value === '' ? '' : Number(e.target.value))} className="flex-1 rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-purple-500 focus:outline-none" />
-                    <button type="submit" disabled={updatingInfo} className="rounded-lg bg-purple-700 px-3 py-2 text-sm font-bold text-white hover:bg-purple-800 disabled:opacity-50">OK</button>
-                  </div>
-                </div>
-              </div>
-            </form>
-
-            {transactions.length > 0 && (
-              <div className="border-t border-gray-200 pt-4 mt-4">
-                <h3 className="text-xs font-semibold text-gray-500 uppercase mb-3 text-center">Dernières actions sur cette carte</h3>
-                <div className="space-y-2">
-                  {transactions.map((tx) => (
-                    <div key={tx.id} className="flex justify-between items-center bg-white p-2 rounded border border-gray-100 text-xs shadow-sm">
-                      <div>
-                        <span className="font-bold text-gray-700 block">{tx.description}</span>
-                        <span className="text-gray-400">
-                          {new Date(tx.created_at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute:'2-digit' })}
-                        </span>
-                      </div>
-                      {tx.type === 'POINTS' && (
-                        <span className={`font-bold px-2 py-1 rounded ${tx.amount > 0 ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                          {tx.amount > 0 ? `+${tx.amount}` : tx.amount} pts
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
           </div>
-        )}
+
+          <div className="lg:col-span-5 rounded-3xl bg-white p-6 shadow-sm border border-gray-100 space-y-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-black uppercase tracking-wider text-gray-900">
+                  Action sur une carte
+                </h2>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Cliquez sur une ligne ou saisissez un numéro
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen((prev) => !prev)}
+                className="rounded-2xl bg-amber-100 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-200 transition"
+              >
+                {scannerOpen ? 'Fermer QR' : 'Scanner QR'}
+              </button>
+            </div>
+
+            {scannerOpen && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-3">
+                <QrScanner
+                  onScanSuccess={(decodedText: string) => {
+                    const match = decodedText.match(/BDR-[A-Z0-9-]+/i);
+                    const extracted = match
+                      ? match[0].toUpperCase()
+                      : decodedText.trim().toUpperCase();
+                    setTargetCardNumber(extracted);
+                    setScannerOpen(false);
+                    setStatusMessage({
+                      type: 'success',
+                      text: `Carte scannée : ${extracted}`,
+                    });
+                  }}
+                  onClose={() => setScannerOpen(false)}
+                />
+              </div>
+            )}
+
+            <div className="space-y-2 border-b border-gray-100 pb-5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Numéro de carte
+              </label>
+              <input
+                type="text"
+                value={targetCardNumber}
+                onChange={(e) => setTargetCardNumber(e.target.value.toUpperCase())}
+                placeholder="BDR-226352"
+                className="w-full rounded-2xl border border-gray-200 px-4 py-3 font-mono text-sm font-bold outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+              {targetCardNumber.trim() && (
+                <p className="text-xs text-gray-600 pt-1">
+                  Client :{' '}
+                  <strong className="text-gray-900">
+                    {currentCard?.client_name || 'Non renseigné'}
+                  </strong>{' '}
+                  • Solde :{' '}
+                  <strong className="text-red-600">
+                    {currentCard?.points ?? 0} pts
+                  </strong>
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2.5 border-b border-gray-100 pb-5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Nom du client
+              </label>
+              <input
+                type="text"
+                value={clientNameInput}
+                onChange={(e) => setClientNameInput(e.target.value)}
+                placeholder="Ex: Moussa Diallo"
+                className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+              <button
+                type="button"
+                onClick={handleUpdateClientName}
+                disabled={submittingName}
+                className="w-full rounded-2xl bg-gray-900 py-3 text-xs font-black uppercase tracking-wider text-white hover:bg-gray-800 disabled:opacity-50 transition"
+              >
+                {submittingName ? 'Enregistrement...' : 'Enregistrer le nom'}
+              </button>
+            </div>
+
+            <div className="space-y-3 border-b border-gray-100 pb-5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Ajouter / retirer des points
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[10, 50, 100].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPointsDelta(String(preset))}
+                    className="rounded-xl bg-red-50 py-2 text-xs font-bold text-red-600 hover:bg-red-100 transition"
+                  >
+                    +{preset} pts
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                value={pointsDelta}
+                onChange={(e) => setPointsDelta(e.target.value)}
+                className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm font-bold outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+              <button
+                type="button"
+                onClick={handleApplyPoints}
+                disabled={submittingPoints}
+                className="w-full rounded-2xl bg-red-600 py-3 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-red-100 hover:bg-red-700 disabled:opacity-50 transition"
+              >
+                {submittingPoints ? 'Mise à jour...' : 'Appliquer les points'}
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Remise VIP (%)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={discountInput}
+                onChange={(e) => setDiscountInput(e.target.value)}
+                className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm font-bold outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100"
+              />
+              <button
+                type="button"
+                onClick={handleUpdateDiscount}
+                disabled={submittingDiscount}
+                className="w-full rounded-2xl bg-purple-600 py-3 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-purple-100 hover:bg-purple-700 disabled:opacity-50 transition"
+              >
+                {submittingDiscount
+                  ? 'Mise à jour...'
+                  : 'Mettre à jour la remise'}
+              </button>
+            </div>
+
+            {statusMessage && (
+              <div
+                className={`rounded-2xl p-3 text-xs font-semibold ${
+                  statusMessage.type === 'success'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                    : 'bg-red-50 text-red-700 border border-red-100'
+                }`}
+              >
+                {statusMessage.text}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
