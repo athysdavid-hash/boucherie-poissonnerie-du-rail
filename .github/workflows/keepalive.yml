@@ -1,0 +1,13 @@
+name: Keepalive Supabase
+
+on:
+  schedule:
+    - cron: '0 8 */2 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        run: curl -fsS https://boucherie-rail-fidelite-app.vercel.app/api/health
