@@ -14,8 +14,8 @@ export default function HomePage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const generateCardCode = () => {
-    const randomPart = Math.floor(100000 + Math.random() * 900000);
-    return `BDR-${randomPart}`;
+    const randomPart = Math.floor(101 + Math.random() * 9899);
+    return `BDR-${String(randomPart).padStart(4, '0')}`;
   };
 
   const handleCreateCard = async (e: React.FormEvent) => {
@@ -41,7 +41,7 @@ export default function HomePage() {
             {
               card_number: cardNumber,
               client_name: trimmedName,
-              points: 0,
+              total_spent: 0,
               discount_rate: 0,
             },
           ])
@@ -81,7 +81,7 @@ export default function HomePage() {
 
     const cleanCode = existingCardNumber.trim().toUpperCase();
     if (!cleanCode) {
-      setErrorMsg('Veuillez saisir votre numéro de carte (ex: BDR-226352).');
+      setErrorMsg('Veuillez saisir votre numéro de carte (ex: BDR-0001).');
       return;
     }
 
@@ -201,7 +201,7 @@ export default function HomePage() {
                 type="text"
                 value={existingCardNumber}
                 onChange={(e) => setExistingCardNumber(e.target.value.toUpperCase())}
-                placeholder="BDR-226352"
+                placeholder="BDR-0001"
                 className="w-full rounded-2xl border border-gray-200 px-4 py-3 font-mono text-sm font-bold outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
               />
             </div>

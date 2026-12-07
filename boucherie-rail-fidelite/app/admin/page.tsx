@@ -3,13 +3,15 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
+import { getTierFromSpent } from '@/lib/loyalty';
 import QrScanner from '@/components/QrScanner';
 
 interface CardRow {
   id?: string;
   card_number: string;
   client_name: string | null;
-  points: number;
+  
+  total_spent?: number | null;
   discount_rate: number | null;
   created_at?: string;
 }
@@ -22,10 +24,10 @@ export default function AdminPage() {
 
   const [targetCardNumber, setTargetCardNumber] = useState('');
   const [clientNameInput, setClientNameInput] = useState('');
-  const [pointsDelta, setPointsDelta] = useState<string>('10');
+  const [purchaseAmountInput, setPurchaseAmountInput] = useState<string>('10000');
   const [discountInput, setDiscountInput] = useState<string>('0');
 
-  const [submittingPoints, setSubmittingPoints] = useState(false);
+  const [submittingPurchase, setSubmittingPurchase] = useState(false);
   const [submittingDiscount, setSubmittingDiscount] = useState(false);
   const [submittingName, setSubmittingName] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
@@ -66,7 +68,12 @@ export default function AdminPage() {
   const selectCardForAction = (card: CardRow) => {
     setTargetCardNumber(card.card_number);
     setClientNameInput(card.client_name || '');
-    setDiscountInput(String(card.discount_rate ?? 0));
+    const spent = Number(card.total_spent ?? 0);
+    const computedRate = Math.max(
+      Number(card.discount_rate ?? 0),
+      getTierFromSpent(spent).discountRate
+    );
+    setDiscountInput(String(computedRate));
     setStatusMessage(null);
   };
 
@@ -76,13 +83,31 @@ export default function AdminPage() {
     const matched = cards.find((c) => c.card_number.toUpperCase() === clean);
     if (matched) {
       setClientNameInput(matched.client_name || '');
-      setDiscountInput(String(matched.discount_rate ?? 0));
+      const spent = Number(matched.total_spent ?? 0);
+      const computedRate = Math.max(
+        Number(matched.discount_rate ?? 0),
+        getTierFromSpent(spent).discountRate
+      );
+      setDiscountInput(String(computedRate));
     }
   }, [targetCardNumber, cards]);
 
   const currentCard = cards.find(
     (c) => c.card_number.toUpperCase() === targetCardNumber.trim().toUpperCase()
   );
+
+  const currentSpent = Number(currentCard?.total_spent ?? 0);
+  const currentTier = getTierFromSpent(currentSpent);
+  const activeRate = Math.max(
+    Number(currentCard?.discount_rate ?? 0),
+    currentTier.discountRate
+  );
+
+  const rawPurchase = Math.max(0, Number(purchaseAmountInput) || 0);
+  const previewDiscountAmount = Math.round((rawPurchase * activeRate) / 100);
+  const previewNetAmount = Math.max(0, rawPurchase - previewDiscountAmount);
+  const previewNextSpent = currentSpent + previewNetAmount;
+  const previewNextTier = getTierFromSpent(previewNextSpent);
 
   const handleUpdateClientName = async () => {
     const cleanCard = targetCardNumber.trim().toUpperCase();
@@ -135,7 +160,7 @@ export default function AdminPage() {
     }
   };
 
-  const handleApplyPoints = async () => {
+  const handleRecordPurchase = async () => {
     const cleanCard = targetCardNumber.trim().toUpperCase();
     if (!cleanCard) {
       setStatusMessage({
@@ -145,25 +170,39 @@ export default function AdminPage() {
       return;
     }
 
-    const delta = parseInt(pointsDelta, 10);
-    if (Number.isNaN(delta) || delta === 0) {
+    const amount = Number(purchaseAmountInput);
+    if (Number.isNaN(amount) || amount <= 0) {
       setStatusMessage({
         type: 'error',
-        text: 'Entrez un nombre de points non nul (ex: 10 ou -10).',
+        text: 'Entrez un montant d’achat supérieur à 0 FCFA.',
       });
       return;
     }
 
-    setSubmittingPoints(true);
+    setSubmittingPurchase(true);
     setStatusMessage(null);
 
     try {
-      const existingPoints = currentCard?.points ?? 0;
-      const nextPoints = Math.max(0, existingPoints + delta);
+      const prevSpent = Number(currentCard?.total_spent ?? 0);
+      const prevRate = Math.max(
+        Number(currentCard?.discount_rate ?? 0),
+        getTierFromSpent(prevSpent).discountRate
+      );
+
+      const discountFcfa = Math.round((amount * prevRate) / 100);
+      const netPaid = Math.max(0, amount - discountFcfa);
+      const nextSpent = prevSpent + netPaid;
+
+      // Option A : statut acquis à vie (on garde le meilleur taux atteint)
+      const nextTier = getTierFromSpent(nextSpent);
+      const nextDiscountRate = Math.max(prevRate, nextTier.discountRate);
 
       const { data, error } = await supabase
         .from('cards')
-        .update({ points: nextPoints })
+        .update({
+          total_spent: nextSpent,
+          discount_rate: nextDiscountRate,
+        })
         .eq('card_number', cleanCard)
         .select();
 
@@ -177,19 +216,26 @@ export default function AdminPage() {
         );
       }
 
+      setDiscountInput(String(nextDiscountRate));
       await fetchCards();
+
+      const tierMessage =
+        nextDiscountRate > prevRate
+          ? ` 🎉 Nouveau palier débloqué : ${nextTier.name} (-${nextDiscountRate}%) !`
+          : '';
+
       setStatusMessage({
         type: 'success',
-        text: `Points mis à jour pour ${cleanCard} : ${nextPoints} pts.`,
+        text: `Achat validé pour ${cleanCard} : net encaissé ${netPaid.toLocaleString('fr-FR')} FCFA (cumul : ${nextSpent.toLocaleString('fr-FR')} FCFA).${tierMessage}`,
       });
     } catch (err: any) {
-      console.error('Erreur mise à jour points:', err);
+      console.error('Erreur enregistrement achat:', err);
       setStatusMessage({
         type: 'error',
-        text: err?.message || 'Impossible de mettre à jour les points.',
+        text: err?.message || 'Impossible d’enregistrer l’achat.',
       });
     } finally {
-      setSubmittingPoints(false);
+      setSubmittingPurchase(false);
     }
   };
 
@@ -207,7 +253,7 @@ export default function AdminPage() {
     if (Number.isNaN(rate) || rate < 0 || rate > 100) {
       setStatusMessage({
         type: 'error',
-        text: 'La remise VIP doit être comprise entre 0 et 100 (%).',
+        text: 'La remise doit être comprise entre 0 et 100 (%).',
       });
       return;
     }
@@ -235,7 +281,7 @@ export default function AdminPage() {
       await fetchCards();
       setStatusMessage({
         type: 'success',
-        text: `Remise VIP mise à jour pour ${cleanCard} : -${rate}%.`,
+        text: `Remise mise à jour pour ${cleanCard} : -${rate}%.`,
       });
     } catch (err: any) {
       console.error('Erreur mise à jour remise:', err);
@@ -272,7 +318,7 @@ export default function AdminPage() {
                 Administration Fidélité — Du Rail
               </h1>
               <p className="text-xs font-semibold text-gray-500">
-                {cards.length} carte(s) enregistrée(s)
+                {cards.length} carte(s) • Paliers : 50k (-2%), 150k (-4%), 300k (-6%)
               </p>
             </div>
           </div>
@@ -320,8 +366,8 @@ export default function AdminPage() {
                     <tr className="border-b border-gray-100 text-[11px] font-bold uppercase tracking-wider text-gray-400">
                       <th className="py-3 pr-3">Carte</th>
                       <th className="py-3 px-3">Client</th>
-                      <th className="py-3 px-3">Points</th>
-                      <th className="py-3 pl-3">VIP</th>
+                      <th className="py-3 px-3">Cumul achats</th>
+                      <th className="py-3 pl-3">Statut / Remise</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-50 text-sm">
@@ -329,6 +375,12 @@ export default function AdminPage() {
                       const isSelected =
                         card.card_number.toUpperCase() ===
                         targetCardNumber.trim().toUpperCase();
+                      const spent = Number(card.total_spent ?? 0);
+                      const tier = getTierFromSpent(spent);
+                      const rate = Math.max(
+                        Number(card.discount_rate ?? 0),
+                        tier.discountRate
+                      );
                       return (
                         <tr
                           key={`${card.card_number}-${index}`}
@@ -344,15 +396,17 @@ export default function AdminPage() {
                             {card.client_name ? card.client_name : '—'}
                           </td>
                           <td className="py-3.5 px-3 font-black text-red-600">
-                            {card.points ?? 0} pts
+                            {spent.toLocaleString('fr-FR')} FCFA
                           </td>
                           <td className="py-3.5 pl-3">
-                            {card.discount_rate && card.discount_rate > 0 ? (
+                            {rate > 0 ? (
                               <span className="inline-block rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-700">
-                                -{card.discount_rate}%
+                                {tier.name} (-{rate}%)
                               </span>
                             ) : (
-                              <span className="text-gray-300">—</span>
+                              <span className="text-xs text-gray-400">
+                                Standard (0%)
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -420,10 +474,12 @@ export default function AdminPage() {
                   <strong className="text-gray-900">
                     {currentCard?.client_name || 'Non renseigné'}
                   </strong>{' '}
-                  • Solde :{' '}
+                  • Cumul :{' '}
                   <strong className="text-red-600">
-                    {currentCard?.points ?? 0} pts
-                  </strong>
+                    {currentSpent.toLocaleString('fr-FR')} FCFA
+                  </strong>{' '}
+                  • Remise :{' '}
+                  <strong className="text-purple-700">-{activeRate}%</strong>
                 </p>
               )}
             </div>
@@ -451,39 +507,57 @@ export default function AdminPage() {
 
             <div className="space-y-3 border-b border-gray-100 pb-5">
               <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                Ajouter / retirer des points
+                Montant de l’achat (FCFA)
               </label>
               <div className="grid grid-cols-3 gap-2">
-                {[10, 50, 100].map((preset) => (
+                {[5000, 15000, 30000].map((preset) => (
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => setPointsDelta(String(preset))}
+                    onClick={() => setPurchaseAmountInput(String(preset))}
                     className="rounded-xl bg-red-50 py-2 text-xs font-bold text-red-600 hover:bg-red-100 transition"
                   >
-                    +{preset} pts
+                    +{preset.toLocaleString('fr-FR')} F
                   </button>
                 ))}
               </div>
               <input
                 type="number"
-                value={pointsDelta}
-                onChange={(e) => setPointsDelta(e.target.value)}
+                min={0}
+                value={purchaseAmountInput}
+                onChange={(e) => setPurchaseAmountInput(e.target.value)}
                 className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm font-bold outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
               />
+              {rawPurchase > 0 && (
+                <div className="rounded-xl bg-gray-50 p-2.5 text-xs text-gray-600 space-y-1">
+                  <div>
+                    Remise actuelle (-{activeRate}%) :{' '}
+                    <strong>-{previewDiscountAmount.toLocaleString('fr-FR')} FCFA</strong>{' '}
+                    → Net à encaisser :{' '}
+                    <strong className="text-gray-900">
+                      {previewNetAmount.toLocaleString('fr-FR')} FCFA
+                    </strong>
+                  </div>
+                  <div>
+                    Nouveau cumul :{' '}
+                    <strong>{previewNextSpent.toLocaleString('fr-FR')} FCFA</strong>{' '}
+                    ({previewNextTier.name} • -{Math.max(activeRate, previewNextTier.discountRate)}%)
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
-                onClick={handleApplyPoints}
-                disabled={submittingPoints}
+                onClick={handleRecordPurchase}
+                disabled={submittingPurchase}
                 className="w-full rounded-2xl bg-red-600 py-3 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-red-100 hover:bg-red-700 disabled:opacity-50 transition"
               >
-                {submittingPoints ? 'Mise à jour...' : 'Appliquer les points'}
+                {submittingPurchase ? 'Validation...' : 'Valider l’achat'}
               </button>
             </div>
 
             <div className="space-y-3">
               <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                Remise VIP (%)
+                Ajustement manuel remise (%)
               </label>
               <input
                 type="number"

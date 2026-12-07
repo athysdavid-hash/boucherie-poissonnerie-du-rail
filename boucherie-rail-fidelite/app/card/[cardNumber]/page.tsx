@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
+import { getTierFromSpent } from '@/lib/loyalty';
 import { QRCodeSVG } from 'qrcode.react';
 
 const STORAGE_KEY = 'bdr_card_number';
@@ -34,13 +35,18 @@ function safeRemoveStorage(key: string): void {
   }
 }
 
+function generateFourDigitCardCode(): string {
+  const randomPart = Math.floor(101 + Math.random() * 9899);
+  return `BDR-${String(randomPart).padStart(4, '0')}`;
+}
+
 export default function CartePage() {
   const router = useRouter();
   const params = useParams<{ cardNumber?: string }>();
 
   const [cardNumber, setCardNumber] = useState<string>('');
   const [clientName, setClientName] = useState<string>('');
-  const [points, setPoints] = useState<number>(0);
+  const [totalSpent, setTotalSpent] = useState<number>(0);
   const [discountRate, setDiscountRate] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -68,7 +74,7 @@ export default function CartePage() {
     try {
       const { data, error } = await supabase
         .from('cards')
-        .select('card_number, client_name, points, discount_rate')
+        .select('card_number, client_name, total_spent, discount_rate')
         .eq('card_number', num)
         .maybeSingle();
 
@@ -77,7 +83,7 @@ export default function CartePage() {
       if (!isMountedRef.current) return;
 
       if (data) {
-        setPoints(Number(data.points) || 0);
+        setTotalSpent(Number(data.total_spent) || 0);
         setClientName(data.client_name || '');
         setDiscountRate(Number(data.discount_rate) || 0);
       } else {
@@ -86,12 +92,12 @@ export default function CartePage() {
           .insert([
             {
               card_number: num,
-              points: 0,
-              client_name: '',
+              total_spent: 0,
+              client_name: null,
               discount_rate: 0,
             },
           ])
-          .select('card_number, client_name, points, discount_rate')
+          .select('card_number, client_name, total_spent, discount_rate')
           .single();
 
         if (insertError) throw insertError;
@@ -99,7 +105,7 @@ export default function CartePage() {
         if (!isMountedRef.current) return;
 
         if (created) {
-          setPoints(Number(created.points) || 0);
+          setTotalSpent(Number(created.total_spent) || 0);
           setClientName(created.client_name || '');
           setDiscountRate(Number(created.discount_rate) || 0);
         }
@@ -134,7 +140,7 @@ export default function CartePage() {
 
     let activeCard = decodedParam || safeGetStorage(STORAGE_KEY) || '';
     if (!activeCard) {
-      activeCard = 'BDR-' + Math.floor(100000 + Math.random() * 900000);
+      activeCard = generateFourDigitCardCode();
     }
 
     safeSetStorage(STORAGE_KEY, activeCard);
@@ -155,14 +161,14 @@ export default function CartePage() {
         (payload: { eventType?: string; new?: Record<string, unknown> }) => {
           if (!isMountedRef.current) return;
           if (payload.eventType === 'DELETE') {
-            setPoints(0);
+            setTotalSpent(0);
             setDiscountRate(0);
             return;
           }
           const nextRow = payload.new;
           if (nextRow) {
-            if (nextRow.points !== undefined) {
-              setPoints(Number(nextRow.points) || 0);
+            if (nextRow.total_spent !== undefined) {
+              setTotalSpent(Number(nextRow.total_spent) || 0);
             }
             if (nextRow.client_name !== undefined) {
               setClientName(String(nextRow.client_name || ''));
@@ -215,6 +221,11 @@ export default function CartePage() {
     );
   }
 
+  const tier = getTierFromSpent(totalSpent);
+  const activeRate = Math.max(discountRate, tier.discountRate);
+  const remainingForNextTier =
+    tier.nextTierMin !== null ? Math.max(0, tier.nextTierMin - totalSpent) : 0;
+
   const qrValue = origin ? `${origin}/card/${cardNumber}` : `/card/${cardNumber}`;
 
   return (
@@ -257,10 +268,15 @@ export default function CartePage() {
           </div>
         )}
 
-        {/* Badge VIP si remise active */}
-        {discountRate > 0 && (
-          <div className="mb-4 p-2.5 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs font-bold text-center animate-pulse">
-            ⭐ STATUT VIP : -{discountRate}% de remise automatique !
+        {/* Badge Statut & Remise */}
+        {activeRate > 0 ? (
+          <div className="mb-4 p-2.5 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs font-bold text-center">
+            ⭐ STATUT {tier.name.toUpperCase()} : -{activeRate}% de remise
+            automatique (acquis à vie)
+          </div>
+        ) : (
+          <div className="mb-4 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-gray-700 text-xs font-semibold text-center">
+            Statut {tier.name} (0% de remise) — Prochain palier : Argent (-2%)
           </div>
         )}
 
@@ -280,12 +296,19 @@ export default function CartePage() {
           </span>
         </div>
 
-        {/* Solde de points */}
+        {/* Cumul d'achats en FCFA */}
         <div className="rounded-2xl bg-linear-to-r from-red-600 to-red-700 p-4 text-white text-center shadow-md">
           <span className="block text-xs font-medium uppercase tracking-wider text-red-100">
-            Solde de fidélité
+            Cumul d&apos;achats fidélité
           </span>
-          <span className="text-3xl font-black mt-0.5 block">{points} pts</span>
+          <span className="text-3xl font-black mt-0.5 block">
+            {totalSpent.toLocaleString('fr-FR')} FCFA
+          </span>
+          <span className="block text-[11px] text-red-100 mt-1.5">
+            {tier.nextTierName
+              ? `Encore ${remainingForNextTier.toLocaleString('fr-FR')} FCFA pour ${tier.nextTierName}`
+              : 'Niveau Platine VIP (-6%) atteint à vie !'}
+          </span>
         </div>
 
         <p className="text-[10px] text-center text-gray-400 mt-4">
