@@ -1,22 +1,40 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 
-const DEFAULT_PROD_URL = 'https://boucherie-rail-fidelite.vercel.app';
+const DEFAULT_PROD_URL = 'https://boucheriepoissonneriedurail.company';
+
+function sanitizeBaseUrl(input: string, fallback: string = DEFAULT_PROD_URL): string {
+  const trimmed = typeof input === 'string' ? input.trim() : '';
+  if (!trimmed) {
+    return fallback;
+  }
+
+  // Bloquer explicitement tout protocole autre que http: ou https:
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return fallback;
+  }
+
+  const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+
+  try {
+    const parsed = new URL(withProtocol);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return fallback;
+    }
+    return parsed.origin;
+  } catch {
+    return fallback;
+  }
+}
 
 export default function GenerateQRsPage() {
   const [baseUrl, setBaseUrl] = useState(DEFAULT_PROD_URL);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.origin) {
-      setBaseUrl(window.location.origin);
-    }
-  }, []);
+  const cleanBaseUrl = sanitizeBaseUrl(baseUrl, DEFAULT_PROD_URL);
 
-  const cleanBaseUrl = baseUrl.trim().replace(/\/+$/, '');
-
-  // Liste exacte des 100 cartes pré-générées : BDR-0001 à BDR-0100
+  // Liste exacte des 100 cartes : BDR-0001 à BDR-0100
   const cards = Array.from({ length: 100 }, (_, i) => {
     const num = String(i + 1).padStart(4, '0');
     return `BDR-${num}`;
@@ -29,8 +47,9 @@ export default function GenerateQRsPage() {
           Générateur de QR Codes — Boucherie Poissonnerie Du Rail
         </h1>
         <p className="text-sm text-gray-600 mb-4">
-          100 QR codes prêts pour les cartes <span className="font-mono font-semibold">BDR-0001</span> à{' '}
-          <span className="font-mono font-semibold">BDR-0100</span>. Vérifiez l&apos;URL de base avant impression.
+          100 QR codes (<span className="font-mono font-semibold">BDR-0001</span> à{' '}
+          <span className="font-mono font-semibold">BDR-0100</span>) pointant vers{' '}
+          <span className="font-mono font-semibold">{cleanBaseUrl}/card/BDR-XXXX</span>.
         </p>
 
         <div className="flex flex-col sm:flex-row gap-4 items-stretch sm:items-center">
@@ -46,8 +65,15 @@ export default function GenerateQRsPage() {
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
             className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none"
-            placeholder="https://votre-domaine.vercel.app"
+            placeholder="https://boucheriepoissonneriedurail.company"
           />
+          <button
+            type="button"
+            onClick={() => setBaseUrl(DEFAULT_PROD_URL)}
+            className="border border-gray-300 text-gray-700 font-semibold px-3 py-2 rounded-lg text-xs hover:bg-gray-50 transition shrink-0"
+          >
+            Réinitialiser URL prod
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
@@ -70,6 +96,9 @@ export default function GenerateQRsPage() {
               <QRCodeSVG value={cardUrl} size={140} level="M" includeMargin={true} />
               <span className="mt-3 font-mono font-bold text-sm text-gray-800">
                 {cardNum}
+              </span>
+              <span className="mt-1 font-mono text-[10px] text-gray-400 break-all print:hidden">
+                {cardUrl}
               </span>
             </div>
           );
