@@ -1,16 +1,20 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { getTierFromSpent } from '@/lib/loyalty';
 import QrScanner from '@/components/QrScanner';
 
+const ADMIN_PIN = /^\d{4}$/.test(process.env.NEXT_PUBLIC_ADMIN_PIN || '')
+  ? (process.env.NEXT_PUBLIC_ADMIN_PIN as string)
+  : '2027';
+const AUTH_STORAGE_KEY = 'bdr_admin_unlocked';
+
 interface CardRow {
   id?: string;
   card_number: string;
   client_name: string | null;
-
   total_spent?: number | null;
   discount_rate: number | null;
   created_at?: string;
@@ -25,6 +29,12 @@ interface LastTransaction {
 
 export default function AdminPage() {
   const router = useRouter();
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [submittingPin, setSubmittingPin] = useState(false);
+
   const [cards, setCards] = useState<CardRow[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -32,11 +42,9 @@ export default function AdminPage() {
   const [targetCardNumber, setTargetCardNumber] = useState('');
   const [clientNameInput, setClientNameInput] = useState('');
   const [purchaseAmountInput, setPurchaseAmountInput] = useState<string>('10000');
-  const [discountInput, setDiscountInput] = useState<string>('0');
   const [lastTransaction, setLastTransaction] = useState<LastTransaction | null>(null);
 
   const [submittingPurchase, setSubmittingPurchase] = useState(false);
-  const [submittingDiscount, setSubmittingDiscount] = useState(false);
   const [submittingName, setSubmittingName] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
@@ -44,6 +52,64 @@ export default function AdminPage() {
   } | null>(null);
 
   const [scannerOpen, setScannerOpen] = useState(false);
+
+  useEffect(() => {
+    const saved = sessionStorage.getItem(AUTH_STORAGE_KEY);
+    if (saved === '1') {
+      setIsUnlocked(true);
+    }
+    setAuthChecked(true);
+  }, []);
+
+  const handleUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanPin = pinInput.trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setPinError('Entrez un code PIN à 4 chiffres.');
+      return;
+    }
+
+    setSubmittingPin(true);
+    setPinError('');
+
+    try {
+      const res = await fetch('/api/admin-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: cleanPin }),
+      });
+
+      if (res.ok) {
+        sessionStorage.setItem(AUTH_STORAGE_KEY, '1');
+        setIsUnlocked(true);
+        setPinInput('');
+        return;
+      }
+
+      if (res.status === 401) {
+        setPinError('Code PIN incorrect.');
+        return;
+      }
+    } catch {
+      // Fallback local si la route API n'est pas joignable
+    } finally {
+      setSubmittingPin(false);
+    }
+
+    if (cleanPin === ADMIN_PIN) {
+      sessionStorage.setItem(AUTH_STORAGE_KEY, '1');
+      setIsUnlocked(true);
+      setPinInput('');
+    } else {
+      setPinError('Code PIN incorrect.');
+    }
+  };
+
+  const handleLock = () => {
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    setIsUnlocked(false);
+    setScannerOpen(false);
+  };
 
   const fetchCards = useCallback(async () => {
     setLoadingList(true);
@@ -92,22 +158,19 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
-    fetchCards();
-  }, [fetchCards]);
+    if (isUnlocked) {
+      fetchCards();
+    }
+  }, [isUnlocked, fetchCards]);
 
   const selectCardForAction = (card: CardRow) => {
     setTargetCardNumber(card.card_number);
     setClientNameInput(card.client_name || '');
-    const spent = Number(card.total_spent ?? 0);
-    const computedRate = Math.max(
-      Number(card.discount_rate ?? 0),
-      getTierFromSpent(spent).discountRate
-    );
-    setDiscountInput(String(computedRate));
     setStatusMessage(null);
   };
 
   useEffect(() => {
+    if (!isUnlocked) return;
     const clean = targetCardNumber.trim().toUpperCase();
     if (!clean) {
       setLastTransaction(null);
@@ -116,15 +179,9 @@ export default function AdminPage() {
     const matched = cards.find((c) => c.card_number.toUpperCase() === clean);
     if (matched) {
       setClientNameInput(matched.client_name || '');
-      const spent = Number(matched.total_spent ?? 0);
-      const computedRate = Math.max(
-        Number(matched.discount_rate ?? 0),
-        getTierFromSpent(spent).discountRate
-      );
-      setDiscountInput(String(computedRate));
     }
     void fetchLastTransaction(clean);
-  }, [targetCardNumber, cards, fetchLastTransaction]);
+  }, [isUnlocked, targetCardNumber, cards, fetchLastTransaction]);
 
   const currentCard = cards.find(
     (c) => c.card_number.toUpperCase() === targetCardNumber.trim().toUpperCase()
@@ -227,7 +284,6 @@ export default function AdminPage() {
       const netPaid = Math.max(0, amount - discountFcfa);
       const nextSpent = prevSpent + netPaid;
 
-      // Option A : statut acquis à vie (on garde le meilleur taux atteint)
       const nextTier = getTierFromSpent(nextSpent);
       const nextDiscountRate = Math.max(prevRate, nextTier.discountRate);
 
@@ -265,7 +321,6 @@ export default function AdminPage() {
         console.error('Erreur enregistrement historique achat:', txError);
       }
 
-      setDiscountInput(String(nextDiscountRate));
       await fetchCards();
       await fetchLastTransaction(cleanCard);
 
@@ -289,61 +344,6 @@ export default function AdminPage() {
     }
   };
 
-  const handleUpdateDiscount = async () => {
-    const cleanCard = targetCardNumber.trim().toUpperCase();
-    if (!cleanCard) {
-      setStatusMessage({
-        type: 'error',
-        text: 'Sélectionnez ou saisissez un numéro de carte.',
-      });
-      return;
-    }
-
-    const rate = parseInt(discountInput, 10);
-    if (Number.isNaN(rate) || rate < 0 || rate > 100) {
-      setStatusMessage({
-        type: 'error',
-        text: 'La remise doit être comprise entre 0 et 100 (%).',
-      });
-      return;
-    }
-
-    setSubmittingDiscount(true);
-    setStatusMessage(null);
-
-    try {
-      const { data, error } = await supabase
-        .from('cards')
-        .update({ discount_rate: rate })
-        .eq('card_number', cleanCard)
-        .select();
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      if (!data || data.length === 0) {
-        throw new Error(
-          'Carte introuvable ou mise à jour bloquée par la politique RLS Supabase.'
-        );
-      }
-
-      await fetchCards();
-      setStatusMessage({
-        type: 'success',
-        text: `Remise mise à jour pour ${cleanCard} : -${rate}%.`,
-      });
-    } catch (err: any) {
-      console.error('Erreur mise à jour remise:', err);
-      setStatusMessage({
-        type: 'error',
-        text: err?.message || 'Impossible de mettre à jour la remise.',
-      });
-    } finally {
-      setSubmittingDiscount(false);
-    }
-  };
-
   const filteredCards = cards.filter((card) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
@@ -352,6 +352,63 @@ export default function AdminPage() {
       (card.client_name || '').toLowerCase().includes(q)
     );
   });
+
+  if (!authChecked) {
+    return null;
+  }
+
+  if (!isUnlocked) {
+    return (
+      <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4 font-sans text-gray-900">
+        <form
+          onSubmit={handleUnlock}
+          className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-sm border border-gray-100 space-y-4"
+        >
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo-du-rail.png"
+              alt="Logo Boucherie Poissonnerie Du Rail"
+              className="h-10 w-auto object-contain"
+            />
+            <div>
+              <h1 className="text-sm font-black uppercase tracking-wider text-red-600">
+                Accès Caisse — Du Rail
+              </h1>
+              <p className="text-xs text-gray-500">Réservé au personnel</p>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+              Code PIN (4 chiffres)
+            </label>
+            <input
+              type="password"
+              inputMode="numeric"
+              pattern="\d{4}"
+              maxLength={4}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="••••"
+              className="w-full rounded-2xl border border-gray-200 px-4 py-3 text-center text-lg font-black tracking-[0.5em] outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              autoFocus
+            />
+            {pinError && (
+              <p className="text-xs font-semibold text-red-600">{pinError}</p>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={submittingPin}
+            className="w-full rounded-2xl bg-red-600 py-3 text-xs font-black uppercase tracking-wider text-white hover:bg-red-700 disabled:opacity-50 transition"
+          >
+            {submittingPin ? 'Vérification...' : 'Déverrouiller'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gray-100 p-4 md:p-6 font-sans text-gray-900">
@@ -373,13 +430,22 @@ export default function AdminPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => router.push('/generate-qrs')}
-            className="rounded-2xl bg-gray-900 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-gray-800 transition"
-          >
-            Générer QR
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => router.push('/generate-qrs')}
+              className="rounded-2xl bg-gray-900 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-gray-800 transition"
+            >
+              Générer QR
+            </button>
+            <button
+              type="button"
+              onClick={handleLock}
+              className="rounded-2xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-gray-700 hover:bg-gray-50 transition"
+            >
+              Verrouiller
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -573,7 +639,7 @@ export default function AdminPage() {
               </button>
             </div>
 
-            <div className="space-y-3 border-b border-gray-100 pb-5">
+            <div className="space-y-3">
               <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
                 Montant de l’achat (FCFA)
               </label>
@@ -620,30 +686,6 @@ export default function AdminPage() {
                 className="w-full rounded-2xl bg-red-600 py-3 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-red-100 hover:bg-red-700 disabled:opacity-50 transition"
               >
                 {submittingPurchase ? 'Validation...' : 'Valider l’achat'}
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                Ajustement manuel remise (%)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={discountInput}
-                onChange={(e) => setDiscountInput(e.target.value)}
-                className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm font-bold outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100"
-              />
-              <button
-                type="button"
-                onClick={handleUpdateDiscount}
-                disabled={submittingDiscount}
-                className="w-full rounded-2xl bg-purple-600 py-3 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-purple-100 hover:bg-purple-700 disabled:opacity-50 transition"
-              >
-                {submittingDiscount
-                  ? 'Mise à jour...'
-                  : 'Mettre à jour la remise'}
               </button>
             </div>
 
