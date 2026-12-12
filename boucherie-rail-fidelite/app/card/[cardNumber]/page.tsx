@@ -8,6 +8,13 @@ import { QRCodeSVG } from 'qrcode.react';
 
 const STORAGE_KEY = 'bdr_card_number';
 
+interface LastPurchase {
+  gross_amount: number;
+  discount_rate: number;
+  net_amount: number;
+  created_at: string;
+}
+
 function safeGetStorage(key: string): string {
   try {
     if (typeof window === 'undefined') return '';
@@ -48,6 +55,7 @@ export default function CartePage() {
   const [clientName, setClientName] = useState<string>('');
   const [totalSpent, setTotalSpent] = useState<number>(0);
   const [discountRate, setDiscountRate] = useState<number>(0);
+  const [lastPurchase, setLastPurchase] = useState<LastPurchase | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [logoError, setLogoError] = useState<boolean>(false);
@@ -65,66 +73,88 @@ export default function CartePage() {
     };
   }, []);
 
-  const fetchOrCreateCard = useCallback(async (num: string) => {
-    if (!num) return;
+  const fetchLastPurchase = useCallback(async (num: string) => {
+    const { data, error } = await supabase
+      .from('card_transactions')
+      .select('gross_amount, discount_rate, net_amount, created_at')
+      .eq('card_number', num)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-    setLoading(true);
-    setErrorMsg(null);
+    if (!isMountedRef.current) return;
+    if (!error && data) {
+      setLastPurchase(data);
+    } else {
+      setLastPurchase(null);
+    }
+  }, []);
 
-    try {
-      const { data, error } = await supabase
-        .from('cards')
-        .select('card_number, client_name, total_spent, discount_rate')
-        .eq('card_number', num)
-        .maybeSingle();
+  const fetchOrCreateCard = useCallback(
+    async (num: string) => {
+      if (!num) return;
 
-      if (error) throw error;
+      setLoading(true);
+      setErrorMsg(null);
 
-      if (!isMountedRef.current) return;
-
-      if (data) {
-        setTotalSpent(Number(data.total_spent) || 0);
-        setClientName(data.client_name || '');
-        setDiscountRate(Number(data.discount_rate) || 0);
-      } else {
-        const { data: created, error: insertError } = await supabase
+      try {
+        const { data, error } = await supabase
           .from('cards')
-          .insert([
-            {
-              card_number: num,
-              total_spent: 0,
-              client_name: null,
-              discount_rate: 0,
-            },
-          ])
           .select('card_number, client_name, total_spent, discount_rate')
-          .single();
+          .eq('card_number', num)
+          .maybeSingle();
 
-        if (insertError) throw insertError;
+        if (error) throw error;
 
         if (!isMountedRef.current) return;
 
-        if (created) {
-          setTotalSpent(Number(created.total_spent) || 0);
-          setClientName(created.client_name || '');
-          setDiscountRate(Number(created.discount_rate) || 0);
+        if (data) {
+          setTotalSpent(Number(data.total_spent) || 0);
+          setClientName(data.client_name || '');
+          setDiscountRate(Number(data.discount_rate) || 0);
+          await fetchLastPurchase(num);
+        } else {
+          const { data: created, error: insertError } = await supabase
+            .from('cards')
+            .insert([
+              {
+                card_number: num,
+                total_spent: 0,
+                client_name: null,
+                discount_rate: 0,
+              },
+            ])
+            .select('card_number, client_name, total_spent, discount_rate')
+            .single();
+
+          if (insertError) throw insertError;
+
+          if (!isMountedRef.current) return;
+
+          if (created) {
+            setTotalSpent(Number(created.total_spent) || 0);
+            setClientName(created.client_name || '');
+            setDiscountRate(Number(created.discount_rate) || 0);
+            setLastPurchase(null);
+          }
+        }
+      } catch (err: unknown) {
+        if (!isMountedRef.current) return;
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'object' && err !== null && 'message' in err
+              ? String((err as { message?: unknown }).message)
+              : 'Impossible de charger la carte.';
+        setErrorMsg(message);
+      } finally {
+        if (isMountedRef.current) {
+          setLoading(false);
         }
       }
-    } catch (err: unknown) {
-      if (!isMountedRef.current) return;
-      const message =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'object' && err !== null && 'message' in err
-            ? String((err as { message?: unknown }).message)
-            : 'Impossible de charger la carte.';
-      setErrorMsg(message);
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [fetchLastPurchase]
+  );
 
   const rawParam = params?.cardNumber;
 
@@ -176,6 +206,7 @@ export default function CartePage() {
             if (nextRow.discount_rate !== undefined) {
               setDiscountRate(Number(nextRow.discount_rate) || 0);
             }
+            void fetchLastPurchase(activeCard);
           }
         }
       )
@@ -184,7 +215,7 @@ export default function CartePage() {
     return () => {
       void supabase.removeChannel(subscription);
     };
-  }, [rawParam, fetchOrCreateCard]);
+  }, [rawParam, fetchOrCreateCard, fetchLastPurchase]);
 
   const handleResetCard = () => {
     safeRemoveStorage(STORAGE_KEY);
@@ -225,6 +256,28 @@ export default function CartePage() {
   const activeRate = Math.max(discountRate, tier.discountRate);
   const remainingForNextTier =
     tier.nextTierMin !== null ? Math.max(0, tier.nextTierMin - totalSpent) : 0;
+
+  const progressPercent =
+    tier.nextTierMin !== null
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(
+              ((totalSpent - tier.minAmount) /
+                Math.max(1, tier.nextTierMin - tier.minAmount)) *
+                100
+            )
+          )
+        )
+      : 100;
+
+  const motivationMessage =
+    tier.nextTierMin === null
+      ? 'Niveau Platine VIP (-6%) atteint à vie. Merci pour votre fidélité !'
+      : remainingForNextTier <= 25000
+        ? `Vous y êtes presque : plus que ${remainingForNextTier.toLocaleString('fr-FR')} FCFA pour débloquer ${tier.nextTierName} !`
+        : `Encore ${remainingForNextTier.toLocaleString('fr-FR')} FCFA d'achats pour atteindre ${tier.nextTierName}.`;
 
   const qrValue = origin ? `${origin}/card/${cardNumber}` : `/card/${cardNumber}`;
 
@@ -281,7 +334,7 @@ export default function CartePage() {
         )}
 
         {/* QR Code dynamique */}
-        <div className="flex flex-col items-center justify-center my-6 p-4 bg-gray-50 rounded-2xl border border-gray-200">
+        <div className="flex flex-col items-center justify-center my-5 p-4 bg-gray-50 rounded-2xl border border-gray-200">
           <div className="bg-white p-3 rounded-xl shadow-sm">
             <QRCodeSVG
               value={qrValue}
@@ -296,20 +349,59 @@ export default function CartePage() {
           </span>
         </div>
 
-        {/* Cumul d'achats en FCFA */}
-        <div className="rounded-2xl bg-linear-to-r from-red-600 to-red-700 p-4 text-white text-center shadow-md">
-          <span className="block text-xs font-medium uppercase tracking-wider text-red-100">
+        {/* Carte fidélité colorée selon le niveau + jauge motivante */}
+        <div
+          className={`rounded-2xl border p-4 text-center shadow-md ${tier.cardClass}`}
+        >
+          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider mb-2">
+            <span className={`rounded-full border px-2.5 py-0.5 ${tier.badgeClass}`}>
+              Niveau {tier.name}
+            </span>
+            <span className={tier.accentTextClass}>-{activeRate}%</span>
+          </div>
+
+          <span
+            className={`block text-xs font-medium uppercase tracking-wider ${tier.accentTextClass}`}
+          >
             Cumul d&apos;achats fidélité
           </span>
           <span className="text-3xl font-black mt-0.5 block">
             {totalSpent.toLocaleString('fr-FR')} FCFA
           </span>
-          <span className="block text-[11px] text-red-100 mt-1.5">
-            {tier.nextTierName
-              ? `Encore ${remainingForNextTier.toLocaleString('fr-FR')} FCFA pour ${tier.nextTierName}`
-              : 'Niveau Platine VIP (-6%) atteint à vie !'}
-          </span>
+
+          {tier.nextTierMin !== null && (
+            <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-black/25">
+              <div
+                className="h-full rounded-full bg-white transition-all duration-500"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+          )}
+
+          <p className={`text-[11px] mt-2 font-medium ${tier.accentTextClass}`}>
+            {motivationMessage}
+          </p>
         </div>
+
+        {/* Dernier achat reconnu */}
+        {lastPurchase && (
+          <div className="mt-3 rounded-2xl bg-gray-50 border border-gray-200 px-3.5 py-2.5 text-center">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-400">
+              Dernier achat enregistré
+            </span>
+            <span className="text-xs font-bold text-gray-800">
+              {lastPurchase.net_amount.toLocaleString('fr-FR')} FCFA
+            </span>{' '}
+            <span className="text-[11px] text-gray-500">
+              le{' '}
+              {new Date(lastPurchase.created_at).toLocaleDateString('fr-FR', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric',
+              })}
+            </span>
+          </div>
+        )}
 
         <p className="text-[10px] text-center text-gray-400 mt-4">
           Présentez ce QR Code en caisse lors de vos achats.

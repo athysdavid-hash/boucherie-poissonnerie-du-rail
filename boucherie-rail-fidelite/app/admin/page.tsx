@@ -10,10 +10,17 @@ interface CardRow {
   id?: string;
   card_number: string;
   client_name: string | null;
-  
+
   total_spent?: number | null;
   discount_rate: number | null;
   created_at?: string;
+}
+
+interface LastTransaction {
+  gross_amount: number;
+  discount_rate: number;
+  net_amount: number;
+  created_at: string;
 }
 
 export default function AdminPage() {
@@ -26,6 +33,7 @@ export default function AdminPage() {
   const [clientNameInput, setClientNameInput] = useState('');
   const [purchaseAmountInput, setPurchaseAmountInput] = useState<string>('10000');
   const [discountInput, setDiscountInput] = useState<string>('0');
+  const [lastTransaction, setLastTransaction] = useState<LastTransaction | null>(null);
 
   const [submittingPurchase, setSubmittingPurchase] = useState(false);
   const [submittingDiscount, setSubmittingDiscount] = useState(false);
@@ -61,6 +69,28 @@ export default function AdminPage() {
     }
   }, []);
 
+  const fetchLastTransaction = useCallback(async (cardNum: string) => {
+    const clean = cardNum.trim().toUpperCase();
+    if (!clean) {
+      setLastTransaction(null);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('card_transactions')
+      .select('gross_amount, discount_rate, net_amount, created_at')
+      .eq('card_number', clean)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && data) {
+      setLastTransaction(data);
+    } else {
+      setLastTransaction(null);
+    }
+  }, []);
+
   useEffect(() => {
     fetchCards();
   }, [fetchCards]);
@@ -79,7 +109,10 @@ export default function AdminPage() {
 
   useEffect(() => {
     const clean = targetCardNumber.trim().toUpperCase();
-    if (!clean) return;
+    if (!clean) {
+      setLastTransaction(null);
+      return;
+    }
     const matched = cards.find((c) => c.card_number.toUpperCase() === clean);
     if (matched) {
       setClientNameInput(matched.client_name || '');
@@ -90,7 +123,8 @@ export default function AdminPage() {
       );
       setDiscountInput(String(computedRate));
     }
-  }, [targetCardNumber, cards]);
+    void fetchLastTransaction(clean);
+  }, [targetCardNumber, cards, fetchLastTransaction]);
 
   const currentCard = cards.find(
     (c) => c.card_number.toUpperCase() === targetCardNumber.trim().toUpperCase()
@@ -216,8 +250,24 @@ export default function AdminPage() {
         );
       }
 
+      const { error: txError } = await supabase
+        .from('card_transactions')
+        .insert([
+          {
+            card_number: cleanCard,
+            gross_amount: Math.round(amount),
+            discount_rate: prevRate,
+            net_amount: netPaid,
+          },
+        ]);
+
+      if (txError) {
+        console.error('Erreur enregistrement historique achat:', txError);
+      }
+
       setDiscountInput(String(nextDiscountRate));
       await fetchCards();
+      await fetchLastTransaction(cleanCard);
 
       const tierMessage =
         nextDiscountRate > prevRate
@@ -318,7 +368,7 @@ export default function AdminPage() {
                 Administration Fidélité — Du Rail
               </h1>
               <p className="text-xs font-semibold text-gray-500">
-                {cards.length} carte(s) • Paliers : 50k (-2%), 150k (-4%), 300k (-6%)
+                {cards.length} carte(s) • Paliers : 100k (-2%), 200k (-4%), 500k (-6%)
               </p>
             </div>
           </div>
@@ -400,7 +450,9 @@ export default function AdminPage() {
                           </td>
                           <td className="py-3.5 pl-3">
                             {rate > 0 ? (
-                              <span className="inline-block rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-700">
+                              <span
+                                className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${tier.adminBadgeClass}`}
+                              >
                                 {tier.name} (-{rate}%)
                               </span>
                             ) : (
@@ -469,18 +521,34 @@ export default function AdminPage() {
                 className="w-full rounded-2xl border border-gray-200 px-4 py-3 font-mono text-sm font-bold outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
               />
               {targetCardNumber.trim() && (
-                <p className="text-xs text-gray-600 pt-1">
-                  Client :{' '}
-                  <strong className="text-gray-900">
-                    {currentCard?.client_name || 'Non renseigné'}
-                  </strong>{' '}
-                  • Cumul :{' '}
-                  <strong className="text-red-600">
-                    {currentSpent.toLocaleString('fr-FR')} FCFA
-                  </strong>{' '}
-                  • Remise :{' '}
-                  <strong className="text-purple-700">-{activeRate}%</strong>
-                </p>
+                <div className="space-y-1 pt-1">
+                  <p className="text-xs text-gray-600">
+                    Client :{' '}
+                    <strong className="text-gray-900">
+                      {currentCard?.client_name || 'Non renseigné'}
+                    </strong>{' '}
+                    - Cumul :{' '}
+                    <strong className="text-red-600">
+                      {currentSpent.toLocaleString('fr-FR')} FCFA
+                    </strong>{' '}
+                    - Remise :{' '}
+                    <strong className="text-purple-700">-{activeRate}%</strong>
+                  </p>
+                  {lastTransaction && (
+                    <p className="text-[11px] text-gray-500">
+                      Dernier passage :{' '}
+                      <strong className="text-gray-800">
+                        {lastTransaction.net_amount.toLocaleString('fr-FR')} FCFA
+                      </strong>{' '}
+                      le{' '}
+                      {new Date(lastTransaction.created_at).toLocaleDateString('fr-FR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                      })}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
 
