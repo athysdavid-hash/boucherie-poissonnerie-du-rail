@@ -451,7 +451,7 @@ export default function AdminPage() {
                           <td className="py-3.5 pl-3">
                             {rate > 0 ? (
                               <span
-                                className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${tier.adminBadgeClass}`}
+                                className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${tier.badgeClass}`}
                               >
                                 {tier.name} (-{rate}%)
                               </span>
