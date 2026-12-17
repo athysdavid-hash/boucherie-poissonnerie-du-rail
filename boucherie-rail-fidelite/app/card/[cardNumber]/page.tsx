@@ -274,7 +274,7 @@ export default function CartePage() {
 
   const motivationMessage =
     tier.nextTierMin === null
-      ? 'Niveau Platine VIP (-6%) atteint à vie. Merci pour votre fidélité !'
+      ? 'Niveau Platine VIP (-6%) atteint. Merci pour votre fidélité !'
       : remainingForNextTier <= 25000
         ? `Vous y êtes presque : plus que ${remainingForNextTier.toLocaleString('fr-FR')} FCFA pour débloquer ${tier.nextTierName} !`
         : `Encore ${remainingForNextTier.toLocaleString('fr-FR')} FCFA d'achats pour atteindre ${tier.nextTierName}.`;
@@ -325,7 +325,9 @@ export default function CartePage() {
         {activeRate > 0 ? (
           <div className="mb-4 p-2.5 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs font-bold text-center">
             ⭐ STATUT {tier.name.toUpperCase()} : -{activeRate}% de remise
-            automatique (acquis à vie)
+            <span className="block text-[11px] font-semibold text-purple-800 mt-0.5">
+              Applicable sur achats : 50 000 FCFA = 1 % • 100 000 FCFA = 2 %
+            </span>
           </div>
         ) : (
           <div className="mb-4 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-gray-700 text-xs font-semibold text-center">
@@ -380,6 +382,27 @@ export default function CartePage() {
 
           <p className={`text-[11px] mt-2 font-medium ${tier.accentTextClass}`}>
             {motivationMessage}
+          </p>
+        </div>
+
+        {/* Encadré permanent : conditions d'application des pourcentages (toujours visible) */}
+        <div className="mt-3 rounded-2xl bg-slate-50 border border-slate-200 p-3 text-xs">
+          <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">
+            Application des pourcentages sur achats
+          </p>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between rounded-lg bg-white border border-slate-100 px-2.5 py-1.5 text-slate-700 font-medium">
+              <span>Achats de 50 000 FCFA</span>
+              <span className="font-bold text-slate-900">1 %</span>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-white border border-slate-100 px-2.5 py-1.5 text-slate-700 font-medium">
+              <span>Achats de 100 000 FCFA</span>
+              <span className="font-bold text-slate-900">2 %</span>
+            </div>
+          </div>
+          <p className="mt-2 text-[10px] text-slate-500 leading-snug">
+            Ces pourcentages sont applicables uniquement sur les achats de 50 000
+            FCFA (1 %) et de 100 000 FCFA (2 %).
           </p>
         </div>
 
