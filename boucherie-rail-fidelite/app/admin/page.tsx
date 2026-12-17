@@ -584,11 +584,11 @@ export default function AdminPage() {
                     <strong className="text-gray-900">
                       {currentCard?.client_name || 'Non renseigné'}
                     </strong>{' '}
-- Cumul :{' '}
+                    • Cumul :{' '}
                     <strong className="text-red-600">
                       {currentSpent.toLocaleString('fr-FR')} FCFA
                     </strong>{' '}
-- Remise :{' '}
+                    • Remise :{' '}
                     <strong className="text-purple-700">-{activeRate}%</strong>
                   </p>
                   {lastTransaction && (
@@ -598,4 +598,102 @@ export default function AdminPage() {
                         {lastTransaction.net_amount.toLocaleString('fr-FR')} FCFA
                       </strong>{' '}
                       le{' '}
-                      {new Date(lastTransaction.created_at).to
+                      {new Date(lastTransaction.created_at).toLocaleDateString('fr-FR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                      })}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 border-b border-gray-100 pb-5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Nom du client
+              </label>
+              <input
+                type="text"
+                value={clientNameInput}
+                onChange={(e) => setClientNameInput(e.target.value)}
+                placeholder="Ex: Moussa Diallo"
+                className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+              <button
+                type="button"
+                onClick={handleUpdateClientName}
+                disabled={submittingName}
+                className="w-full rounded-2xl bg-gray-900 py-3 text-xs font-black uppercase tracking-wider text-white hover:bg-gray-800 disabled:opacity-50 transition"
+              >
+                {submittingName ? 'Enregistrement...' : 'Enregistrer le nom'}
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Montant de l’achat (FCFA)
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[5000, 15000, 30000].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPurchaseAmountInput(String(preset))}
+                    className="rounded-xl bg-red-50 py-2 text-xs font-bold text-red-600 hover:bg-red-100 transition"
+                  >
+                    +{preset.toLocaleString('fr-FR')} F
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                min={0}
+                value={purchaseAmountInput}
+                onChange={(e) => setPurchaseAmountInput(e.target.value)}
+                className="w-full rounded-2xl border border-gray-200 px-4 py-2.5 text-sm font-bold outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+              {rawPurchase > 0 && (
+                <div className="rounded-xl bg-gray-50 p-2.5 text-xs text-gray-600 space-y-1">
+                  <div>
+                    Remise actuelle (-{activeRate}%) :{' '}
+                    <strong>-{previewDiscountAmount.toLocaleString('fr-FR')} FCFA</strong>{' '}
+                    → Net à encaisser :{' '}
+                    <strong className="text-gray-900">
+                      {previewNetAmount.toLocaleString('fr-FR')} FCFA
+                    </strong>
+                  </div>
+                  <div>
+                    Nouveau cumul :{' '}
+                    <strong>{previewNextSpent.toLocaleString('fr-FR')} FCFA</strong>{' '}
+                    ({previewNextTier.name} • -{previewNextTier.discountRate}%)
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleRecordPurchase}
+                disabled={submittingPurchase}
+                className="w-full rounded-2xl bg-red-600 py-3 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-red-100 hover:bg-red-700 disabled:opacity-50 transition"
+              >
+                {submittingPurchase ? 'Validation...' : 'Valider l’achat'}
+              </button>
+            </div>
+
+            {statusMessage && (
+              <div
+                className={`rounded-2xl p-3 text-xs font-semibold ${
+                  statusMessage.type === 'success'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                    : 'bg-red-50 text-red-700 border border-red-100'
+                }`}
+              >
+                {statusMessage.text}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
